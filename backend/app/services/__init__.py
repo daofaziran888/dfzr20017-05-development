@@ -20,6 +20,11 @@ from app.services.digital_archive import DigitalArchiveService
 from app.services.cooperation import CooperationService
 from app.services.rights import RightsService
 from app.services.annual_report import AnnualReportService
+from app.services.review_request import ReviewRequestService
+from app.services.sampling_candidate import SamplingCandidateService
+from app.services.dispatch import DispatchService
+from app.services.evidence_dossier import EvidenceDossierService
+from app.services.sign_receipt import SignReceiptService
 
 SERVICES: dict[str, BaseModuleService] = {
     "heritage_item": HeritageItemService(),
@@ -40,6 +45,11 @@ SERVICES: dict[str, BaseModuleService] = {
     "cooperation": CooperationService(),
     "rights": RightsService(),
     "annual_report": AnnualReportService(),
+    "review_request": ReviewRequestService(),
+    "sampling_candidate": SamplingCandidateService(),
+    "dispatch": DispatchService(),
+    "evidence_dossier": EvidenceDossierService(),
+    "sign_receipt": SignReceiptService(),
 }
 
 

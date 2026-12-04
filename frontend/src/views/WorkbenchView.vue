@@ -6,7 +6,13 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
-        <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
+        <button
+          v-if="meta.creatable !== false"
+          class="btn primary"
+          data-testid="open-create"
+          type="button"
+          @click="openCreate"
+        >
           登记{{ meta.entity }}
         </button>
         <button class="btn" data-testid="export" type="button" @click="exportRows">
@@ -51,6 +57,15 @@
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
+              v-if="meta.expandable"
+              class="link"
+              type="button"
+              :data-testid="`view-${row.id}`"
+              @click="openView(row)"
+            >
+              备审视图
+            </button>
+            <button
               v-for="action in meta.actions"
               :key="action"
               class="link"
@@ -86,6 +101,106 @@
       </form>
     </div>
 
+    <div v-if="viewData" class="modal-backdrop" data-testid="dossier-view">
+      <div class="modal dossier-view">
+        <h3>备审视图：{{ viewData.证据册.登记编号 }}（{{ viewData.证据册.材料轮次 || '未汇编' }}）</h3>
+
+        <section class="view-section">
+          <h4>当前所用评估</h4>
+          <p v-if="viewData.当前评估">
+            {{ viewData.当前评估.登记编号 }}｜{{ viewData.当前评估.濒危等级 }}｜{{ viewData.当前评估.评估依据 }}｜{{ viewData.当前评估.评估日期 }}
+          </p>
+          <p v-else>暂无已确认评估</p>
+        </section>
+
+        <section class="view-section">
+          <h4>调查发现（已确认，可入册签署）</h4>
+          <table class="data-table">
+            <thead>
+              <tr><th>调查编号</th><th>调查地点</th><th>发现内容</th><th>来源派单</th><th>已入册</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in viewData.调查发现" :key="item.调查编号">
+                <td>{{ item.调查编号 }}</td>
+                <td>{{ item.调查地点 }}</td>
+                <td>{{ item.发现内容 }}</td>
+                <td>{{ item.来源派单 }}</td>
+                <td>{{ item.已入册 ? '是' : '否' }}</td>
+              </tr>
+              <tr v-if="!viewData.调查发现.length">
+                <td colspan="5" class="empty-state">暂无已确认调查发现</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="view-section">
+          <h4>待核材料（未确认，仅展示不入册）</h4>
+          <table class="data-table">
+            <thead>
+              <tr><th>调查编号</th><th>调查地点</th><th>发现内容</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in viewData.待核材料" :key="item.调查编号">
+                <td>{{ item.调查编号 }}</td>
+                <td>{{ item.调查地点 }}</td>
+                <td>{{ item.发现内容 }}</td>
+                <td>{{ item.状态 }}</td>
+              </tr>
+              <tr v-if="!viewData.待核材料.length">
+                <td colspan="4" class="empty-state">暂无待核材料</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="view-section">
+          <h4>关联出勤单</h4>
+          <table class="data-table">
+            <thead>
+              <tr><th>登记编号</th><th>目的库房</th><th>取样用途</th><th>出勤日期</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in viewData.出勤单" :key="String(row.id)">
+                <td>{{ row.登记编号 }}</td>
+                <td>{{ row.目的库房 }}</td>
+                <td>{{ row.取样用途 }}</td>
+                <td>{{ row.出勤日期 }}</td>
+                <td>{{ row.status }}</td>
+              </tr>
+              <tr v-if="!viewData.出勤单.length">
+                <td colspan="5" class="empty-state">暂无出勤单</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="view-section">
+          <h4>签署回执</h4>
+          <table class="data-table">
+            <thead>
+              <tr><th>回执编号</th><th>签署专家</th><th>签署时间</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in viewData.签署回执" :key="String(row.id)">
+                <td>{{ row.登记编号 }}</td>
+                <td>{{ row.签署专家 }}</td>
+                <td>{{ row.签署时间 }}</td>
+                <td>{{ row.status }}</td>
+              </tr>
+              <tr v-if="!viewData.签署回执.length">
+                <td colspan="4" class="empty-state">暂无签署回执</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <div class="page-actions">
+          <button class="btn" type="button" data-testid="close-view" @click="viewData = null">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -99,11 +214,12 @@ import { computed, onMounted, ref } from 'vue'
 import {
   createEntry,
   downloadEntries,
+  fetchDossierView,
   listEntries,
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { DossierView, EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,6 +231,7 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const viewData = ref<DossierView | null>(null)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -167,12 +284,27 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  let remark: string | undefined
+  if (meta.remarkActions?.includes(action)) {
+    const input = window.prompt(`请输入${action}所需的证据编号（调查登记编号）`)
+    if (input === null) return
+    remark = input.trim()
+  }
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, Number(row.id), action, remark)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function openView(row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    viewData.value = await fetchDossierView(Number(row.id))
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '备审视图读取失败'
   }
 }
 

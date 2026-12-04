@@ -1,6 +1,8 @@
 """跨模块业务规则引擎：所有模块间的联动校验、工作流约束和聚合逻辑。"""
 from __future__ import annotations
 
+import re
+from datetime import date
 from typing import Any
 
 from app.store import store
@@ -259,3 +261,174 @@ def get_restoration_recommendations() -> list[dict[str, Any]]:
                     "suggested_action": "建议启动修复保护",
                 })
     return recommendations
+
+
+# ---- 备审证据册工作流（复评 → 派单 → 取样 → 汇编 → 签署）----
+
+# 现场只有一组取样人员，当天只能执行一张出勤单
+FIELD_CREW_NAME = "现场一组"
+
+# 取样候选在派单时可被调度的状态
+CANDIDATE_USABLE_STATUSES = ("已批准", "待排班")
+
+
+def today_str() -> str:
+    """当前日期（ISO）。集中一处，便于测试替换。"""
+    return date.today().isoformat()
+
+
+def next_code(module: str, prefix: str) -> str:
+    """按模块内已有登记编号生成下一个编号，如 REVQ-0001。"""
+    best = 0
+    for row in store.rows(module):
+        code = str(row.get("登记编号", ""))
+        match = re.fullmatch(rf"{re.escape(prefix)}-(\d+)", code)
+        if match:
+            best = max(best, int(match.group(1)))
+    return f"{prefix}-{best + 1:04d}"
+
+
+def find_by_code(module: str, code: str) -> dict[str, Any] | None:
+    """按登记编号查找记录。"""
+    code = (code or "").strip()
+    if not code:
+        return None
+    return next((r for r in store.rows(module) if r.get("登记编号") == code), None)
+
+
+def parse_tag(text: str, tag: str) -> str | None:
+    """从备注说明中解析 [标签：内容] 形式的出处标记。"""
+    match = re.search(rf"\[{re.escape(tag)}：([^\]]+)\]", text or "")
+    return match.group(1).strip() if match else None
+
+
+def get_active_request_for_assessment(assessment_code: str) -> dict[str, Any] | None:
+    """某评估档案当前在办（未撤回）的复评申请。"""
+    return next(
+        (r for r in store.rows("review_request")
+         if r.get("原评估编号") == assessment_code and r.get("status") != "已撤回"),
+        None,
+    )
+
+
+def get_confirmed_request_for_project(project: str) -> dict[str, Any] | None:
+    """项目最近一份已确认的复评申请。"""
+    requests = [r for r in store.rows("review_request")
+                if r.get("复评项目") == project and r.get("status") == "已确认"]
+    return max(requests, key=lambda r: r["id"], default=None)
+
+
+def get_current_assessment(project: str) -> dict[str, Any] | None:
+    """项目当前所用评估：最新一份已确认的濒危评估档案。"""
+    assessments = [r for r in store.rows("endangerment")
+                   if r.get("评估项目") == project and r.get("status") == "已确认"]
+    return max(assessments, key=lambda r: r["id"], default=None)
+
+
+def get_project_surveys(project: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """项目的调查发现，按（已确认，待核）分组；待核含草稿与待确认。"""
+    rows = [r for r in store.rows("survey") if r.get("调查对象") == project]
+    confirmed = sorted((r for r in rows if r.get("status") == "已确认"), key=lambda r: r["id"])
+    pending = sorted((r for r in rows if r.get("status") in ("草稿", "待确认")),
+                     key=lambda r: r["id"])
+    return confirmed, pending
+
+
+def get_usable_candidates(request_code: str) -> list[dict[str, Any]]:
+    """复评申请下仍可调度现场组的取样候选（已批准或待排班），按登记先后排序。"""
+    rows = [r for r in store.rows("sampling_candidate")
+            if r.get("复评申请编号") == request_code
+            and r.get("status") in CANDIDATE_USABLE_STATUSES]
+    return sorted(rows, key=lambda r: r["id"])
+
+
+def get_dispatches_for_request(request_code: str) -> list[dict[str, Any]]:
+    """复评申请名下未撤回的出勤单。"""
+    return sorted(
+        (r for r in store.rows("dispatch")
+         if r.get("复评申请编号") == request_code and r.get("status") != "已撤回"),
+        key=lambda r: r["id"],
+    )
+
+
+def get_signed_dossiers(project: str) -> list[dict[str, Any]]:
+    """项目已签署的备审证据册。"""
+    return sorted(
+        (r for r in store.rows("evidence_dossier")
+         if r.get("评审项目") == project and r.get("status") == "已签署"),
+        key=lambda r: r["id"],
+    )
+
+
+def get_project_dossiers(project: str) -> list[dict[str, Any]]:
+    """项目全部备审证据册（含已更正旧册，旧册仍可复阅）。"""
+    return sorted(
+        (r for r in store.rows("evidence_dossier") if r.get("评审项目") == project),
+        key=lambda r: r["id"],
+    )
+
+
+def next_dossier_round(project: str) -> str:
+    """项目证据册的下一个材料轮次。"""
+    best = 0
+    for row in get_project_dossiers(project):
+        match = re.fullmatch(r"第(\d+)轮", str(row.get("材料轮次", "")))
+        if match:
+            best = max(best, int(match.group(1)))
+    return f"第{best + 1}轮"
+
+
+def survey_origin_dispatch(survey: dict[str, Any]) -> dict[str, Any] | None:
+    """调查报告的来源派单（取样产出时由填报证据写入出处）。"""
+    code = parse_tag(str(survey.get("备注说明", "")), "来源派单")
+    if not code:
+        return None
+    code = code.split("@")[0].strip()
+    return find_by_code("dispatch", code)
+
+
+def dossier_view(dossier_id: int) -> dict[str, Any] | None:
+    """备审视图：展开证据册的评估、调查发现、待核材料、出勤单与签署回执。"""
+    dossier = next((r for r in store.rows("evidence_dossier") if r["id"] == dossier_id), None)
+    if dossier is None:
+        return None
+    project = dossier.get("评审项目", "")
+
+    assessment = find_by_code("endangerment", dossier.get("评估编号", ""))
+    confirmed, pending = get_project_surveys(project)
+    signed_codes = [c for c in str(dossier.get("调查编号清单", "")).split(",") if c.strip()]
+
+    def survey_card(row: dict[str, Any], signed: bool) -> dict[str, Any]:
+        origin = survey_origin_dispatch(row)
+        return {
+            "调查编号": row.get("登记编号", ""),
+            "调查地点": row.get("调查地点", ""),
+            "发现内容": row.get("发现内容", ""),
+            "调查日期": row.get("调查日期", ""),
+            "状态": row.get("status", ""),
+            "已入册": signed,
+            "来源派单": (origin or {}).get("登记编号", "") or "历史材料",
+        }
+
+    confirmed_by_code = {r.get("登记编号"): r for r in confirmed}
+    evidence = [survey_card(confirmed_by_code[c], True) for c in signed_codes
+                if c in confirmed_by_code]
+    evidence += [survey_card(r, False) for r in confirmed
+                 if r.get("登记编号") not in signed_codes]
+
+    request = get_confirmed_request_for_project(project)
+    dispatches = get_dispatches_for_request(request["登记编号"]) if request else []
+    receipts = sorted(
+        (r for r in store.rows("sign_receipt")
+         if r.get("证据册编号") == dossier.get("登记编号")),
+        key=lambda r: r["id"],
+    )
+    return {
+        "证据册": dossier,
+        "当前评估": assessment,
+        "调查发现": evidence,
+        "待核材料": [survey_card(r, False) for r in pending],
+        "复评申请": request,
+        "出勤单": dispatches,
+        "签署回执": receipts,
+    }

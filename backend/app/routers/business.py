@@ -1,12 +1,13 @@
 """跨模块业务接口：提供模块间关联查询和工作流数据。"""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.business import (
     aggregate_annual_data,
     calculate_funding_priority,
     count_master_trainings,
+    dossier_view,
     get_endangerment_level,
     get_inheritor_names,
     get_heritage_item_names,
@@ -74,3 +75,12 @@ def restoration_recommendations() -> list[dict]:
 def aggregate_report(year: str) -> dict:
     """聚合所有模块数据，用于生成年度报告。"""
     return aggregate_annual_data(year)
+
+
+@router.get("/dossier-view/{dossier_id}")
+def get_dossier_view(dossier_id: int) -> dict:
+    """备审视图：展开证据册的当前评估、调查发现、待核材料、出勤单与签署回执。"""
+    view = dossier_view(dossier_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail=f"证据册 {dossier_id} 不存在或已归档")
+    return view
